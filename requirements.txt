@@ -1,0 +1,4 @@
+pygame-ce>=2.5.0
+numpy>=1.26.0
+sounddevice>=0.4.6
+pytest>=8.0.0
