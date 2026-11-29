@@ -1,0 +1,60 @@
+{
+  "schema": 1,
+  "id": "minha_skin_1",
+  "name": "Minha Skin 1",
+  "author": "",
+  "description": "Baseada em Clássico.",
+  "string_colors": [
+    [
+      255,
+      42,
+      133
+    ],
+    [
+      255,
+      230,
+      0
+    ],
+    [
+      0,
+      229,
+      255
+    ],
+    [
+      255,
+      110,
+      48
+    ],
+    [
+      57,
+      255,
+      20
+    ],
+    [
+      191,
+      90,
+      242
+    ]
+  ],
+  "play_bg": [
+    8,
+    10,
+    22
+  ],
+  "stage_bg": [
+    16,
+    12,
+    34
+  ],
+  "hit_line": [
+    0,
+    229,
+    255
+  ],
+  "measure_line": [
+    191,
+    90,
+    242
+  ],
+  "tint_gems": true
+}

@@ -1,0 +1,52 @@
+{
+  "records": {
+    "01_cordas_soltas": {
+      "best_score": 1625,
+      "best_accuracy": 55.172413793103445,
+      "best_stars": 1,
+      "best_combo": 0,
+      "best_rank": "C",
+      "plays": 9
+    },
+    "02_nothing_else_matters": {
+      "best_score": 775,
+      "best_accuracy": 19.565217391304348,
+      "best_stars": 0,
+      "best_combo": 0,
+      "best_rank": "D",
+      "plays": 3
+    },
+    "03_asa_branca": {
+      "best_score": 1150,
+      "best_accuracy": 38.23529411764706,
+      "best_stars": 0,
+      "best_combo": 0,
+      "best_rank": "D",
+      "plays": 2
+    },
+    "04_come_as_you_are": {
+      "best_score": 29800,
+      "best_accuracy": 80.10752688172043,
+      "best_stars": 2,
+      "best_combo": 0,
+      "best_rank": "B",
+      "plays": 12
+    },
+    "user_minha_nova_msica": {
+      "best_score": 800,
+      "best_accuracy": 23.333333333333332,
+      "best_stars": 0,
+      "best_combo": 2,
+      "best_rank": "D",
+      "plays": 2
+    },
+    "r03_smooth_criminal": {
+      "best_score": 78600,
+      "best_accuracy": 100.0,
+      "best_stars": 3,
+      "best_combo": 205,
+      "best_rank": "S",
+      "plays": 1
+    }
+  }
+}

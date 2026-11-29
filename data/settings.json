@@ -1,0 +1,27 @@
+{
+  "input_device": null,
+  "noise_gate": 0.024,
+  "calibrated_noise_floor": 0.0084,
+  "mic_gain": 1.0,
+  "pluck_only_mode": true,
+  "pitch_tolerance_cents": 44.0,
+  "chord_threshold": 0.66,
+  "wait_mode_default": false,
+  "metronome_enabled": false,
+  "backing_drums_enabled": true,
+  "guide_audio_enabled": false,
+  "keyboard_sim_mode": false,
+  "speed_multiplier": 0.75,
+  "audio_latency_ms": 140.0,
+  "calibrated_string_hz": [
+    81.79,
+    109.11,
+    144.8,
+    192.9,
+    0.0,
+    326.24
+  ],
+  "skin_id": "skin_do_teste",
+  "ui_sfx_enabled": true,
+  "menu_music_enabled": true
+}
