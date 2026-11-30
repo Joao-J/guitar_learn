@@ -32,6 +32,7 @@ from guitar_learn.music.chords import CHORDS
 from guitar_learn.music.lessons import Lesson
 from guitar_learn.music.theory import midi_to_name, midi_to_pt_name
 from guitar_learn.ui.assets import cover_key_for_lesson, get_sprites
+from guitar_learn.ui.highway3d import Highway3DRenderer
 from guitar_learn.ui.theme import (
     draw_amp_divider,
     draw_arcade_button,
@@ -69,6 +70,7 @@ class PlayScreen:
         self._combo_milestone_timer: float = 0.0
         self._toast_text: str = ""
         self._toast_timer: float = 0.0
+        self.highway3d = Highway3DRenderer()
 
     def start(self, lesson: Lesson, wait_mode: bool, speed: float, restarted: bool = False) -> None:
         audio = getattr(self.app, "audio", None)
@@ -77,6 +79,7 @@ class PlayScreen:
             audio.dsp.reset_state()
         self.lesson = lesson
         self.session = GameSession(lesson, self.app.settings, wait_mode=wait_mode, speed=speed)
+        self.highway3d.reset()
         self._saved_result = False
         self._is_new_record = False
         rec = self.app.progress.records.get(lesson.id)
@@ -122,6 +125,11 @@ class PlayScreen:
             elif event.key == pygame.K_b:
                 self.app.settings.backing_drums_enabled = not self.app.settings.backing_drums_enabled
                 self.app.settings.save()
+            elif event.key == pygame.K_v:
+                self.app.settings.highway_sway_enabled = not self.app.settings.highway_sway_enabled
+                self.app.settings.save()
+                self._toast_text = f"BALANÇO 3D: {'ON' if self.app.settings.highway_sway_enabled else 'OFF'}  [V]"
+                self._toast_timer = 1.2
             elif event.key == pygame.K_h and not self.session.paused and not self.session.finished:
                 self._hear_current_target()
             elif event.key == pygame.K_SPACE:
@@ -151,6 +159,8 @@ class PlayScreen:
     def _sim_hit(self, string_idx: Optional[int], hit_any: bool) -> None:
         if self.session is None:
             return
+        if string_idx is not None:
+            self.session.trigger_lane_lift(string_idx, strength=1.0)
         target = self.session.get_next_pending_event()
         if self.session.trigger_simulated_hit(string_idx=string_idx, hit_any=hit_any) and target is not None:
             self._on_hit_feedback(target.event)
@@ -253,6 +263,7 @@ class PlayScreen:
         analysis = self.app.audio.get_analysis()
         prev_target = self.session.get_next_pending_event()
         fb = self.session.update(dt, analysis, audio_engine=self.app.audio)
+        self.highway3d.update(dt_c, self.session, self.app.settings.highway_sway_enabled)
 
         if fb["hit"] and prev_target is not None:
             self._on_hit_feedback(prev_target.event)
@@ -286,35 +297,29 @@ class PlayScreen:
                     self.app.play_ui_sfx("record")
 
     def _highway_geometry(self, w: int, h: int) -> dict:
-        cx = w * 0.485
-        neck_top_y = 58.0
-        bottom_y = h - 16.0
-        neck_h = bottom_y - neck_top_y
-        neck_w = min(int(w * 0.49), int(neck_h * (388.0 / 459.0) * 1.12))
-        top_y = neck_top_y + neck_h * 0.14
-        hit_y = h - 90.0
-        top_half_w = neck_w * 0.118
-        hit_half_w = neck_w * 0.405
+        cam = self.highway3d.build_camera(w, h, self.session)
         return {
-            "cx": cx,
-            "neck_top_y": neck_top_y,
-            "neck_w": neck_w,
-            "neck_h": neck_h,
-            "top_y": top_y,
-            "hit_y": hit_y,
-            "bottom_y": bottom_y,
-            "top_half_w": top_half_w,
-            "hit_half_w": hit_half_w,
+            "cam": cam,
+            "cx": cam.cx,
+            "neck_top_y": cam.top_y,
+            "neck_w": int(cam.hit_half_w * 2.2),
+            "neck_h": int(cam.bottom_y - cam.top_y),
+            "top_y": cam.top_y,
+            "hit_y": cam.hit_y,
+            "bottom_y": cam.bottom_y,
+            "top_half_w": cam.top_half_w,
+            "hit_half_w": cam.hit_half_w,
         }
 
     def _project(self, geom: dict, beats_ahead: float, lane_norm: float) -> Tuple[float, float, float]:
-        linear_t = 1.0 - (beats_ahead / self.LOOKAHEAD_BEATS)
-        persp = 0.0 if linear_t <= 0.0 else (linear_t ** 1.45)
-        y = geom["top_y"] + persp * (geom["hit_y"] - geom["top_y"])
-        half_w = geom["top_half_w"] + persp * (geom["hit_half_w"] - geom["top_half_w"])
-        x = geom["cx"] + lane_norm * half_w
-        scale = 0.40 + 0.60 * max(0.0, min(1.22, persp))
-        return x, y, scale
+        cam = geom["cam"]
+        x_w = lane_norm * self.highway3d.NECK_HALF_W
+        z_w = cam.beats_to_z(beats_ahead)
+        sx, sy, sc_px, _ = cam.project(x_w, 0.032, z_w)
+        # Normaliza escala relativa à linha de impacto para compatibilidade com efeitos
+        _, _, sc0, _ = cam.project(0.0, 0.032, 0.0)
+        scale = sc_px / max(1.0, sc0)
+        return sx, sy, scale
 
     def _spawn_particles_for_event(self, ev) -> None:
         if self.session is None:
@@ -362,8 +367,8 @@ class PlayScreen:
 
         analysis = self.app.audio.get_analysis()
 
-        self._draw_top_bar(surf, w, mouse)
         self._draw_highway(surf, geom)
+        self._draw_top_bar(surf, w, mouse)
         self._draw_left_hud(surf, h, analysis)
         self._draw_right_panel(surf, w, h, analysis)
         self._draw_effects(surf, geom)
@@ -436,198 +441,13 @@ class PlayScreen:
         self._btn_rects["pause"] = r_pause
 
     def _draw_highway(self, surf: pygame.Surface, geom: dict) -> None:
-        cx = geom["cx"]
-        top_y = geom["top_y"]
-        hit_y = geom["hit_y"]
-        bottom_y = geom["bottom_y"]
-        top_hw = geom["top_half_w"]
-        hit_hw = geom["hit_half_w"]
-
-        ext_ratio = (bottom_y - top_y) / max(1.0, (hit_y - top_y))
-        bot_hw = top_hw + ext_ratio * (hit_hw - top_hw)
-
-        # Moldura neon da pista que acende conforme o multiplicador sobe (estilo Guitar Hero / Guitar Flash)
-        mult = self.session.multiplier
-        pulse = self.session.beat_pulse
-        rail_col = COLOR_ACCENT if mult <= 2 else (COLOR_ACCENT_2 if mult == 3 else COLOR_MAGENTA)
-        rail_w = 3 if mult <= 2 else 5
-        pygame.draw.line(surf, rail_col, (cx - top_hw - 6, top_y), (cx - bot_hw - 10, bottom_y), rail_w)
-        pygame.draw.line(surf, rail_col, (cx + top_hw + 6, top_y), (cx + bot_hw + 10, bottom_y), rail_w)
-
-        if mult >= 3:
-            glow_poly = [
-                (cx - top_hw - 12, top_y),
-                (cx + top_hw + 12, top_y),
-                (cx + bot_hw + 22, bottom_y),
-                (cx - bot_hw - 22, bottom_y),
-            ]
-            ov = pygame.Surface(surf.get_size(), pygame.SRCALPHA)
-            pygame.draw.polygon(ov, (*rail_col, int(36 + 26 * pulse)), glow_poly)
-            surf.blit(ov, (0, 0))
-
-        # Braço de violão de madeira 3D (sprite fretboard_neck.png — 100% compatível com skins!)
-        sprites = get_sprites()
-        neck_spr = sprites.get_scaled("fretboard_neck", geom["neck_w"], geom["neck_h"])
-        if neck_spr is not None:
-            neck_rect = neck_spr.get_rect(midtop=(int(cx), int(geom["neck_top_y"])))
-            surf.blit(neck_spr, neck_rect)
-            shade = pygame.Surface(neck_rect.size, pygame.SRCALPHA)
-            shade.fill((8, 6, 12, 48))
-            surf.blit(shade, neck_rect)
-        else:
-            poly = [(cx - top_hw, top_y), (cx + top_hw, top_y), (cx + bot_hw, bottom_y), (cx - bot_hw, bottom_y)]
-            pygame.draw.polygon(surf, (32, 22, 24), poly)
-
-        # Linhas de compasso deslizando no ritmo
-        tsig = max(3, self.lesson.time_sig)
-        first_beat = int(math.floor(self.session.current_beat))
-        for b in range(first_beat, first_beat + int(self.LOOKAHEAD_BEATS) + 2):
-            ahead = b - self.session.current_beat
-            if -0.2 <= ahead <= self.LOOKAHEAD_BEATS and (b % tsig == 0):
-                x1, y, _ = self._project(geom, ahead, -0.96)
-                x2, _, _ = self._project(geom, ahead, 0.96)
-                pygame.draw.line(surf, skins_mod.active().measure_line, (x1, y), (x2, y), 2)
-
-        # Flash energético colorido nas cordas ao acertar
-        for s in range(6):
-            flash = self.session.lane_flash[s]
-            if flash > 0.05:
-                lane_norm = -1.0 + (s + 0.5) * (2.0 / 6.0)
-                tx, ty, _ = self._project(geom, self.LOOKAHEAD_BEATS, lane_norm)
-                bx = cx + lane_norm * bot_hw
-                col = tuple(min(255, int(c * (0.45 + 0.55 * flash))) for c in STRING_COLORS[s])
-                pygame.draw.line(surf, col, (tx, ty), (bx, bottom_y), 4)
-
-        # Linha de impacto neon
-        hl_col = COLOR_SUCCESS if self.session.chord_flash > 0.1 else skins_mod.active().hit_line
-        if self.session.waiting_for_hit:
-            wp = 0.5 + 0.5 * math.sin(self._pulse_t * 8.0)
-            hl_col = (int(60 + 195 * wp), int(212 + 40 * wp), 255)
-        pygame.draw.line(surf, hl_col, (cx - hit_hw - 12, hit_y), (cx + hit_hw + 12, hit_y), 4)
-
-        # 6 receptores 3D metálicos + indicadores das cordas
-        for s in range(6):
-            lane_norm = -1.0 + (s + 0.5) * (2.0 / 6.0)
-            rx, ry, _ = self._project(geom, 0.0, lane_norm)
-            col = STRING_COLORS[s]
-            flash = self.session.lane_flash[s]
-            rw = int(60 + 10 * flash)
-            rh = int(46 + 8 * flash)
-
-            pygame.draw.ellipse(surf, (12, 12, 18), (int(rx - rw * 0.52), int(ry - rh * 0.52), int(rw * 1.04), int(rh * 1.04)))
-            gem_rec = sprites.get_gem(s, rw, rh)
-            if gem_rec is not None:
-                rec_copy = gem_rec.copy()
-                rec_copy.set_alpha(255 if flash > 0.1 else 168)
-                surf.blit(rec_copy, rec_copy.get_rect(center=(int(rx), int(ry))))
-                if flash > 0.08:
-                    pygame.draw.ellipse(surf, (255, 250, 235), (int(rx - rw * 0.54), int(ry - rh * 0.54), int(rw * 1.08), int(rh * 1.08)), 3)
-            else:
-                pygame.draw.circle(surf, col, (int(rx), int(ry)), 22, 3)
-
-            pill = pygame.Rect(int(rx - 15), int(ry + 25), 30, 21)
-            pygame.draw.rect(surf, (12, 14, 24), pill)
-            pygame.draw.rect(surf, col, pill, width=2)
-            draw_centered_text(surf, STRING_SHORT[s], pill.center, size=14, color=col, bold=True, style="mono")
-            if self.app.settings.keyboard_sim_mode:
-                draw_text(surf, f"[{s + 1}]", (rx, ry + 54), size=10, color=COLOR_TEXT_DIM, align="center", style="mono")
-
-        # Notas e barras de acorde
-        visible = []
-        for ae in self.session.events:
-            if ae.state == "hit":
-                continue
-            ahead = ae.event.beat - self.session.current_beat
-            if -1.05 <= ahead <= self.LOOKAHEAD_BEATS:
-                visible.append((ahead, ae))
-        visible.sort(key=lambda item: item[0], reverse=True)
-
-        next_pending = self.session.get_next_pending_event()
-        for ahead, ae in visible:
-            ev = ae.event
-            is_next = next_pending is not None and ae.index == next_pending.index
-            if ev.kind == "note":
-                self._draw_note_gem(surf, geom, ahead, ev, ae.state, is_next)
-            else:
-                self._draw_chord_bar(surf, geom, ahead, ev, ae.state, is_next)
-
-    def _draw_note_gem(self, surf: pygame.Surface, geom: dict, ahead: float, ev, state: str, is_next: bool) -> None:
-        lane_norm = -1.0 + (ev.string_idx + 0.5) * (2.0 / 6.0)
-        x, y, scale = self._project(geom, ahead, lane_norm)
-        col = (90, 94, 114) if state == "miss" else STRING_COLORS[ev.string_idx]
-
-        if ev.duration_beats >= 1.5 and ahead + ev.duration_beats > 0:
-            tail_ahead = min(self.LOOKAHEAD_BEATS, ahead + ev.duration_beats * 0.72)
-            tx, ty, _ = self._project(geom, tail_ahead, lane_norm)
-            pygame.draw.line(surf, tuple(int(c * 0.65) for c in col), (int(x), int(y)), (int(tx), int(ty)), max(5, int(11 * scale)))
-            pygame.draw.line(surf, (255, 250, 235), (int(x), int(y)), (int(tx), int(ty)), max(2, int(4 * scale)))
-
-        gw = max(34, int(68 * scale))
-        gh = max(26, int(54 * scale))
-
-        if is_next and state == "pending":
-            p = 4 + int(3 * math.sin(self._pulse_t * 10.0))
-            pygame.draw.ellipse(surf, (240, 250, 255), (int(x - gw / 2 - p), int(y - gh / 2 - p), gw + p * 2, gh + p * 2), 3)
-
-        gem_spr = get_sprites().get_gem(ev.string_idx, gw, gh) if state != "miss" else None
-        if gem_spr is not None:
-            surf.blit(gem_spr, gem_spr.get_rect(center=(int(round(x)), int(round(y)))))
-        else:
-            pygame.draw.ellipse(surf, col, (int(x - gw / 2), int(y - gh / 2), gw, gh))
-
-        fret_txt = str(ev.fret)
-        font_sz = max(18, int(31 * scale)) if len(fret_txt) == 1 else max(15, int(25 * scale))
-        draw_centered_text(
+        self.highway3d.draw(
             surf,
-            fret_txt,
-            (x, y - gh * 0.06),
-            size=font_sz,
-            color=(255, 255, 255),
-            bold=True,
-            outline_color=(8, 10, 16),
-            outline_width=2,
-            style="ui",
-        )
-
-    def _draw_chord_bar(self, surf: pygame.Surface, geom: dict, ahead: float, ev, state: str, is_next: bool) -> None:
-        x_left, y, scale = self._project(geom, ahead, -0.94)
-        x_right, _, _ = self._project(geom, ahead, 0.94)
-        cdef = CHORDS.get(ev.chord_id)
-        col = (90, 94, 114) if state == "miss" else (cdef.color if cdef else COLOR_ACCENT)
-
-        bar_h = max(20, int(46 * scale))
-        bar_rect = pygame.Rect(int(x_left), int(y - bar_h / 2), int(x_right - x_left), bar_h)
-
-        if ev.duration_beats > 1.0:
-            tail_ahead = min(self.LOOKAHEAD_BEATS, ahead + ev.duration_beats * 0.80)
-            tl, ty, _ = self._project(geom, tail_ahead, -0.78)
-            tr, _, _ = self._project(geom, tail_ahead, 0.78)
-            min_x, max_x = int(min(tl, x_left + 12)), int(max(tr, x_right - 12))
-            min_y, max_y = int(min(ty, y)), int(max(ty, y))
-            if max_x > min_x + 2 and max_y > min_y + 2:
-                ov = pygame.Surface((max_x - min_x, max_y - min_y), pygame.SRCALPHA)
-                pts = [(tl - min_x, ty - min_y), (tr - min_x, ty - min_y), (x_right - 12 - min_x, y - min_y), (x_left + 12 - min_x, y - min_y)]
-                pygame.draw.polygon(ov, (*col, 58), pts)
-                pygame.draw.polygon(ov, (*col, 130), pts, width=2)
-                surf.blit(ov, (min_x, min_y))
-
-        draw_arcade_panel(surf, bar_rect, bg=(18, 16, 26), border=col, cut=max(4, int(9 * scale)), border_width=3 if is_next else 2, alpha=248)
-        strip_w = max(6, int(12 * scale))
-        pygame.draw.rect(surf, col, (bar_rect.left + 2, bar_rect.top + 3, strip_w, bar_rect.height - 6))
-        pygame.draw.rect(surf, col, (bar_rect.right - strip_w - 2, bar_rect.top + 3, strip_w, bar_rect.height - 6))
-
-        arrow = "v" if ev.strum != "up" else "^"
-        lbl = f"{arrow}  {ev.chord_id}  —  {cdef.name}" if (cdef and scale > 0.68) else f"{arrow} {ev.chord_id}"
-        draw_centered_text(
-            surf,
-            lbl,
-            bar_rect.center,
-            size=max(15, int(23 * scale)),
-            color=COLOR_TEXT,
-            bold=True,
-            outline_color=(8, 10, 16),
-            outline_width=1,
-            style="display",
+            geom["cam"],
+            self.session,
+            self.lesson,
+            self._pulse_t,
+            self.app.settings.keyboard_sim_mode,
         )
 
     def _draw_left_hud(self, surf: pygame.Surface, h: int, analysis) -> None:
@@ -664,15 +484,15 @@ class PlayScreen:
         draw_arcade_panel(surf, combo_r, bg=(12, 14, 26), border=c_border, cut=10, border_width=2 if c_hot else 1, alpha=216)
 
         if self.session.combo >= 3:
-            pulse_s = 1.0 + 0.05 * self.session.beat_pulse
-            fire_spr = sprites.get_scaled("combo_fire_bg", int(134 * pulse_s), int(88 * pulse_s))
+            pulse_s = 1.0 + 0.045 * self.session.beat_pulse
+            fire_spr = sprites.get_scaled("combo_fire_bg", int(154 * pulse_s), int(100 * pulse_s))
             if fire_spr is not None:
-                surf.blit(fire_spr, fire_spr.get_rect(center=(combo_r.centerx, combo_r.centery + 4)))
+                surf.blit(fire_spr, fire_spr.get_rect(center=(combo_r.centerx, combo_r.centery - 2)))
 
         draw_centered_text(surf, "COMBO", (combo_r.centerx, combo_r.top + 13), size=11, color=COLOR_MAGENTA if c_hot else COLOR_TEXT_DIM, bold=True, outline_color=(8, 10, 18), outline_width=1, style="mono")
         c_sz = int(34 + 6 * self._combo_pop)
         c_col = COLOR_WARNING if c_hot else (COLOR_ACCENT if self.session.combo >= 3 else COLOR_TEXT)
-        draw_centered_text(surf, f"{self.session.combo}x", (combo_r.centerx, combo_r.centery + 6), size=c_sz, color=c_col, bold=True, outline_color=(8, 10, 18), outline_width=2, style="arcade")
+        draw_centered_text(surf, f"{self.session.combo}x", (combo_r.centerx, combo_r.centery + 8), size=c_sz, color=c_col, bold=True, outline_color=(8, 10, 18), outline_width=2, style="arcade")
 
         # Barra de energia Overdrive (enche até 20x -> x4)
         ov_r = pygame.Rect(combo_r.left + 16, combo_r.bottom - 18, combo_r.width - 32, 7)
@@ -682,24 +502,43 @@ class PlayScreen:
             pygame.draw.rect(surf, COLOR_MAGENTA if ov_ratio >= 1.0 else COLOR_ACCENT, (ov_r.left, ov_r.top, int(ov_r.width * ov_ratio), ov_r.height))
         pygame.draw.rect(surf, (58, 66, 102), ov_r, 1)
 
-        # 3. Medidor VU de Rock (inspirado em VU analógico de amplificador!)
+        # 3. Medidor VU de Rock (estilo amplificador hardware LED + ponteiro metálico!)
         rock_r = pygame.Rect(x, combo_r.bottom + 10, w_hud, 118)
         draw_arcade_panel(surf, rock_r, bg=(12, 14, 26), border=COLOR_BORDER, cut=10, alpha=216)
         rm = self.session.rock_meter
         rm_spr = sprites.get_scaled("rock_meter", 204, 102)
         if rm_spr is not None:
-            rm_rect = rm_spr.get_rect(center=(rock_r.centerx, rock_r.centery + 4))
+            rm_rect = rm_spr.get_rect(center=(rock_r.centerx, rock_r.centery + 5))
             surf.blit(rm_spr, rm_rect)
-            pivot_x = rm_rect.centerx
-            pivot_y = rm_rect.bottom - 16
+            pivot_x = float(rm_rect.centerx)
+            pivot_y = float(rm_rect.bottom - 16)
             ang_deg = -64.0 + rm * 128.0
             ang_rad = math.radians(ang_deg - 90.0)
-            tip_x = pivot_x + math.cos(ang_rad) * 68.0
-            tip_y = pivot_y + math.sin(ang_rad) * 68.0
-            pygame.draw.line(surf, (10, 10, 16), (pivot_x, pivot_y), (tip_x, tip_y), 6)
+            cos_a = math.cos(ang_rad)
+            sin_a = math.sin(ang_rad)
+            perp_x = -sin_a
+            perp_y = cos_a
+            tip_x = pivot_x + cos_a * 69.0
+            tip_y = pivot_y + sin_a * 69.0
             needle_col = COLOR_SUCCESS if rm >= 0.72 else (COLOR_WARNING if rm >= 0.36 else COLOR_DANGER)
-            pygame.draw.line(surf, needle_col, (pivot_x, pivot_y), (tip_x, tip_y), 3)
-            pygame.draw.circle(surf, COLOR_TEXT, (int(tip_x), int(tip_y)), 4)
+            # Sombra e corpo afunilado do ponteiro
+            sh_poly = [
+                (pivot_x + perp_x * 4.2, pivot_y + perp_y * 4.2 + 2),
+                (pivot_x - perp_x * 4.2, pivot_y - perp_y * 4.2 + 2),
+                (tip_x, tip_y + 2),
+            ]
+            pygame.draw.polygon(surf, (6, 8, 14), sh_poly)
+            n_poly = [
+                (pivot_x + perp_x * 3.0, pivot_y + perp_y * 3.0),
+                (pivot_x - perp_x * 3.0, pivot_y - perp_y * 3.0),
+                (tip_x, tip_y),
+            ]
+            pygame.draw.polygon(surf, needle_col, n_poly)
+            pygame.draw.line(surf, (245, 250, 255), (pivot_x, pivot_y), (tip_x, tip_y), 1)
+            pygame.draw.circle(surf, (245, 250, 255), (int(tip_x), int(tip_y)), 3)
+            # Tampa central do pivô do ponteiro
+            pygame.draw.circle(surf, (38, 44, 68), (int(pivot_x), int(pivot_y)), 7)
+            pygame.draw.circle(surf, needle_col, (int(pivot_x), int(pivot_y)), 4)
 
         # 4. Sensor LED de Microfone compacto (parte inferior esquerda)
         mic_box = pygame.Rect(x, h - 134, w_hud, 118)
@@ -715,7 +554,8 @@ class PlayScreen:
         if analysis.is_active and not analysis.is_musical:
             det_lbl = "Ignorando ruído..."
         elif is_chord_target:
-            det_lbl = f"{analysis.best_chord} ({int(analysis.best_chord_score * 100)}%)" if (analysis.is_musical and analysis.best_chord) else "Toque o acorde..."
+            chord_lbl = analysis.pychord_best or analysis.best_chord
+            det_lbl = f"{chord_lbl} ({int(analysis.best_chord_score * 100)}%)" if (analysis.is_musical and chord_lbl) else "Toque o acorde..."
         else:
             det_lbl = f"{analysis.note_name} ({analysis.note_pt})" if (analysis.is_musical and analysis.note_name) else "Dedilhe a corda..."
 
@@ -730,8 +570,8 @@ class PlayScreen:
             is_pluck=self.session.pluck_indicator > 0.15,
         )
 
-        shortcuts = "[H] Ouvir  [W] Espera  [R] Rein."
-        shortcuts2 = "[1-6 / ESPACO] Teclado Demo" if self.app.settings.keyboard_sim_mode else "[B] Bat   [M] Metro   [ESC] Pausa"
+        shortcuts = "[H] Ouvir  [W] Espera  [V] Balanço"
+        shortcuts2 = "[1-6 / ESPACO] Teclado Demo" if self.app.settings.keyboard_sim_mode else "[B] Bat  [M] Metro  [R] Rein."
         draw_text(surf, shortcuts, (mic_box.left + 12, mic_box.bottom - 38), size=10, color=COLOR_TEXT_DIM, style="mono")
         draw_text(surf, shortcuts2, (mic_box.left + 12, mic_box.bottom - 20), size=10, color=COLOR_TEXT_DIM, style="mono")
 

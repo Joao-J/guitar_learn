@@ -116,6 +116,7 @@ class UserSettings:
     skin_id: str = "default"                # Skin ativa (pasta em data/skins/ ou "default")
     ui_sfx_enabled: bool = True             # Efeitos sonoros leves nos botões e menus arcade
     menu_music_enabled: bool = True         # Música ambiente de fundo na tela inicial e menus
+    highway_sway_enabled: bool = True       # Balanço 3D da pista e das notas no ritmo da música
 
     def get_string_open_hz(self, string_idx: int) -> float:
         """Retorna a frequência (Hz) calibrada da corda solta ou o padrão 440Hz."""

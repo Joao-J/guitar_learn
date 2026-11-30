@@ -24,67 +24,10 @@ import urllib.error
 
 from guitar_learn.audio.grooves import infer_groove_for_custom_song
 from guitar_learn.config import SONGS_DIR
+from guitar_learn.music.chord_identifier import normalize_chord_symbol as _pychord_normalize_chord_symbol
 from guitar_learn.music.chords import CHORDS
 from guitar_learn.music.lessons import ChartEvent, Lesson
 
-
-# Mapeamento enarmônico para as 12 raízes canônicas em CHORDS
-_ENHARMONIC_MAJOR = {
-    "C": "C",
-    "B#": "C",
-    "C#": "C#",
-    "Db": "C#",
-    "D": "D",
-    "D#": "Eb",
-    "Eb": "Eb",
-    "E": "E",
-    "Fb": "E",
-    "F": "F",
-    "E#": "F",
-    "F#": "F#",
-    "Gb": "F#",
-    "G": "G",
-    "G#": "Ab",
-    "Ab": "Ab",
-    "A": "A",
-    "A#": "Bb",
-    "Bb": "Bb",
-    "B": "B",
-    "Cb": "B",
-}
-
-_ENHARMONIC_MINOR = {
-    "C": "Cm",
-    "B#": "Cm",
-    "C#": "C#m",
-    "Db": "C#m",
-    "D": "Dm",
-    "D#": "Ebm",
-    "Eb": "Ebm",
-    "E": "Em",
-    "Fb": "Em",
-    "F": "Fm",
-    "E#": "Fm",
-    "F#": "F#m",
-    "Gb": "F#m",
-    "G": "Gm",
-    "G#": "G#m",
-    "Ab": "G#m",
-    "A": "Am",
-    "A#": "Bbm",
-    "Bb": "Bbm",
-    "B": "Bm",
-    "Cb": "Bm",
-}
-
-# Regex para reconhecer símbolos de acordes (Cifra Club / padrão internacional)
-# Ex: C, Am, F#m7, G/B, D4, C7M, Bb9, E7(9), Bm7(5-), Cadd9, Dsus4, A°
-_CHORD_RE = re.compile(
-    r"^([A-G])([#b]?)"
-    r"(m(?!aj)|min|dim|aug|sus|add|maj|M|\+|°|º)?"
-    r"([0-9#bMmajaddsusdimaug°º+\-()]*)"
-    r"(?:/([A-G][#b]?))?$"
-)
 
 _REPEAT_RE = re.compile(r"^\(?([2-8])\s*[xX]\)?$|^\(?[xX]\s*([2-8])\)?$")
 _INLINE_REPEAT_RE = re.compile(r"\(?\s*([2-8])\s*[xX]\s*\)?|\(?\s*[xX]\s*([2-8])\s*\)?")
@@ -126,41 +69,11 @@ class ParseSummary:
 
 
 def normalize_chord_symbol(token: str) -> Optional[str]:
-    """Valida e converte um símbolo de cifra (ex: 'C7M', 'G/B', 'F#m7', 'D4') para um ID em CHORDS.
+    """Valida e converte um símbolo de cifra (ex: 'C7M', 'G/B', 'F#m7', 'D4') para um ID em CHORDS via `pychord`.
 
     Retorna None se o token não for um acorde válido.
     """
-    cleaned = token.strip().strip(".,;:!?\"'()[]{}")
-    if not cleaned or len(cleaned) > 14:
-        return None
-
-    m = _CHORD_RE.match(cleaned)
-    if not m:
-        return None
-
-    root_letter, accidental, quality, ext, _bass = m.groups()
-    root = f"{root_letter}{accidental}"
-    quality = quality or ""
-    ext = ext or ""
-
-    # Evita falsos positivos bizarros (ex: "A1234", "Em99")
-    if ext and re.search(r"[a-z]{4,}", ext.lower()):
-        # Permite apenas palavras musicais conhecidas na extensão
-        ext_clean = re.sub(r"(maj|min|add|sus|dim|aug)", "", ext, flags=re.IGNORECASE)
-        if re.search(r"[a-zA-Z]{2,}", ext_clean):
-            return None
-
-    # Determina se é acorde menor (m, min, dim, °) ou maior
-    is_minor = False
-    if quality in ("m", "min", "dim", "°", "º"):
-        is_minor = True
-    elif quality == "" and ext.startswith("m") and not ext.startswith("maj"):
-        is_minor = True
-
-    mapped = _ENHARMONIC_MINOR.get(root) if is_minor else _ENHARMONIC_MAJOR.get(root)
-    if mapped and mapped in CHORDS:
-        return mapped
-    return None
+    return _pychord_normalize_chord_symbol(token, valid_ids=CHORDS)
 
 
 def _extract_repeat_count(text: str) -> int:

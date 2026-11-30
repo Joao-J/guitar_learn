@@ -51,12 +51,90 @@ def test_chroma_recognizes_all_guitar_chords():
         assert analysis.is_active
         assert analysis.is_musical
         target_score = analysis.chord_scores[cid]
-        assert target_score >= 0.62, (
+        assert target_score >= 0.75, (
             f"Acorde {cid}: score={target_score:.3f}, best={analysis.best_chord} ({analysis.best_chord_score:.3f})"
         )
-        assert analysis.best_chord == cid or (analysis.best_chord_score - target_score) <= 0.045, (
+        # Com pychord + pente harmônico + detecção de baixo, TODOS os 24 acordes vencem em 1º lugar com folga!
+        assert analysis.best_chord == cid, (
             f"Acorde {cid} confundido com {analysis.best_chord}: "
             f"{cid}={target_score:.3f} vs {analysis.best_chord}={analysis.best_chord_score:.3f}"
+        )
+        second_best = sorted(analysis.chord_scores.values(), reverse=True)[1]
+        assert (target_score - second_best) >= 0.08, (
+            f"Acorde {cid} teve margem pequena ({target_score - second_best:.3f}) contra 2º colocado"
+        )
+        assert analysis.pychord_best is not None
+        assert len(analysis.detected_notes) >= 3
+
+
+def test_pychord_extended_chords_and_cifra_validation():
+    """Garante que o identificador com `pychord` reconhece acordes com 7ª/extensões e valida cifras."""
+    from guitar_learn.music.chord_identifier import (
+        chord_to_canonical_id,
+        get_chord_pitch_classes,
+        parse_chord_symbol,
+    )
+
+    # 1. Validação simbólica de cifras brasileiras e internacionais via pychord.Chord
+    assert str(parse_chord_symbol("C7M")) == "CM7"
+    assert str(parse_chord_symbol("Bm7(5-)")) == "Bm7b5"
+    assert str(parse_chord_symbol("E7(9)")) == "E9"
+    assert str(parse_chord_symbol("D4")) == "Dsus4"
+    assert str(parse_chord_symbol("A°")) == "Adim"
+    assert str(parse_chord_symbol("G/B")) == "G/B"
+    assert str(parse_chord_symbol("F#m7(11)")) == "F#m7add11"
+    assert str(parse_chord_symbol("(Am7)")) == "Am7"
+
+    assert normalize_chord_symbol("Bm7(5-)") == "Bm"
+    assert normalize_chord_symbol("E7(9)") == "E"
+    assert normalize_chord_symbol("D4") == "D"
+    assert normalize_chord_symbol("A°") == "Am"
+    assert normalize_chord_symbol("Cm7M") == "Cm"
+
+    # Rejeita tokens inválidos que regex ingênua aceitaria
+    for bogus in ("violao", "Em99", "A1234", "C0", "G8", "B333"):
+        assert parse_chord_symbol(bogus) is None, f"Token inválido '{bogus}' foi aceito!"
+        assert normalize_chord_symbol(bogus) is None
+
+    # Confirma alinhamento teórico de todos os 24 acordes da biblioteca com pychord
+    for cid, cdef in CHORDS.items():
+        py_ch = cdef.to_pychord()
+        assert chord_to_canonical_id(py_ch, valid_ids=CHORDS) == cid
+        assert list(get_chord_pitch_classes(cid)) == cdef.pitch_classes
+
+    # 2. Reconhecimento polifônico ao vivo de acordes com 7ª (Am7, Em7, D7, G7, CM7, Dm7) via pychord
+    open_midi = [40, 45, 50, 55, 59, 64]
+
+    def synth_voicing(frets):
+        midis = [open_midi[i] + f for i, f in enumerate(frets) if f >= 0]
+        n = int(1.0 * SAMPLE_RATE)
+        out = np.zeros(n, dtype=np.float64)
+        for idx, m in enumerate(midis):
+            note = synthesize_guitar_note(m, duration=1.0, volume=0.45).astype(np.float64)
+            off = int(idx * 0.020 * SAMPLE_RATE)
+            rem = min(len(note), n - off)
+            out[off : off + rem] += note[:rem]
+        mx = float(np.max(np.abs(out)))
+        return (out / mx * 0.75) if mx > 0 else out
+
+    extended_cases = [
+        ("Am7", "Am", (-1, 0, 2, 0, 1, 0)),
+        ("Em7", "Em", (0, 2, 0, 0, 0, 0)),
+        ("D7", "D", (-1, -1, 0, 2, 1, 2)),
+        ("G7", "G", (3, 2, 0, 0, 0, 1)),
+        ("CM7", "C", (-1, 3, 2, 0, 0, 0)),
+        ("Dm7", "Dm", (-1, -1, 0, 2, 1, 1)),
+    ]
+    for expected_pychord, expected_base, frets in extended_cases:
+        dsp = GuitarDSP(sample_rate=SAMPLE_RATE, window_size=ANALYSIS_WINDOW)
+        audio = synth_voicing(frets)
+        start = int(0.22 * SAMPLE_RATE)
+        res = dsp.analyze(audio[start : start + ANALYSIS_WINDOW], noise_gate=0.010, gain=1.0)
+        assert res.best_chord == expected_base, (
+            f"{expected_pychord}: base esperada {expected_base}, detectou {res.best_chord}"
+        )
+        assert expected_pychord in res.pychord_chords, (
+            f"{expected_pychord} não apareceu em pychord_chords={res.pychord_chords}"
         )
 
 

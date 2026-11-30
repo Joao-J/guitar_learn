@@ -15,6 +15,7 @@ from guitar_learn.config import (
     COLOR_WARNING,
     UserSettings,
 )
+from guitar_learn.music.chords import CHORDS
 from guitar_learn.music.lessons import ChartEvent, Lesson
 from guitar_learn.music.theory import cents_between_freqs, is_freq_match
 
@@ -126,6 +127,7 @@ class GameSession:
         self.particles: List[Particle] = []
         self.floating_texts: List[FloatingText] = []
         self.lane_flash: List[float] = [0.0] * 6
+        self.lane_lift: List[float] = [0.0] * 6  # Elevação 3D das bases (estilo Guitar Hero) ao tocar cada corda
         self.chord_flash: float = 0.0
         self.pluck_indicator: float = 0.0  # Pulsa quando um toque real é detectado no mic
         self.last_judgment_text: str = ""
@@ -188,6 +190,85 @@ class GameSession:
         """Silencia a detecção brevemente ao tocar o áudio de exemplo pelo alto-falante."""
         self._mute_detect_until = max(self._mute_detect_until, self._elapsed_real_time + seconds)
 
+    def trigger_lane_lift(self, string_idx: int, strength: float = 1.0) -> None:
+        """Sobe a base 3D da corda correspondente (estilo Guitar Hero)."""
+        if 0 <= string_idx < 6:
+            val = max(0.0, min(1.0, float(strength)))
+            if val > self.lane_lift[string_idx]:
+                self.lane_lift[string_idx] = val
+
+    def trigger_chord_lift(self, chord_id: Optional[str], strength: float = 0.95) -> None:
+        """Sobe as bases 3D de todas as cordas usadas no acorde."""
+        cdef = CHORDS.get(chord_id) if chord_id else None
+        if cdef is not None:
+            for s_idx, fret in enumerate(cdef.frets):
+                if fret >= 0:
+                    self.trigger_lane_lift(s_idx, strength)
+        else:
+            for s_idx in range(6):
+                self.trigger_lane_lift(s_idx, strength)
+
+    def _update_live_lane_lift(self, analysis: AudioAnalysis, target: Optional[ActiveEvent]) -> None:
+        """Detecta em tempo real qual corda do violão foi tocada e sobe a base correspondente."""
+        if not analysis.is_active or self._elapsed_real_time < self._mute_detect_until:
+            return
+        if analysis.frame_id > 0 and not analysis.is_musical:
+            return
+        if self.settings.pluck_only_mode and not self.pluck_is_armed:
+            return
+
+        # 1. Se o alvo atual é acorde e o microfone detectou acorde nítido, sobe as cordas do acorde
+        if (
+            target is not None
+            and target.event.kind == "chord"
+            and analysis.best_chord
+            and analysis.best_chord_score >= max(0.62, self.settings.chord_threshold - 0.04)
+            and (analysis.frame_id == 0 or analysis.chroma_stability >= 0.80)
+        ):
+            self.trigger_chord_lift(analysis.best_chord, strength=0.92)
+            return
+
+        # 2. Se bate exatamente com a próxima nota alvo, usa a corda exata do chart (cobre casas altas!)
+        if target is not None and target.event.kind == "note" and analysis.freq > 0 and analysis.pitch_confidence >= 0.72:
+            target_freq = self.settings.get_target_freq(target.event.string_idx, target.event.fret)
+            is_bass = target.event.string_idx <= 2 or target.event.target_midi <= 54
+            if is_freq_match(
+                analysis.freq,
+                target_freq,
+                tolerance_cents=max(48.0, self.settings.pitch_tolerance_cents),
+                allow_octave_harmonic=is_bass,
+            ):
+                self.trigger_lane_lift(target.event.string_idx, strength=0.95)
+                return
+
+        # 3. Pente harmônico das 6 cordas soltas calibradas (muito preciso nas cordas graves!)
+        if len(analysis.open_string_scores) == 6 and len(analysis.open_string_neighbor_max) == 6:
+            best_s = max(range(6), key=lambda i: analysis.open_string_scores[i])
+            best_sc = analysis.open_string_scores[best_s]
+            nbr_sc = analysis.open_string_neighbor_max[best_s]
+            if best_sc >= 0.42 and (best_sc - nbr_sc) >= 0.10 and analysis.tonality >= 0.72:
+                self.trigger_lane_lift(best_s, strength=0.90)
+                return
+
+        # 4. Mapeamento por altura YIN -> corda correspondente na primeira região do violão (E2..E4+)
+        if analysis.freq > 0 and analysis.pitch_confidence >= 0.76 and (analysis.frame_id == 0 or analysis.tonality >= 0.72):
+            midi_f = 69.0 + 12.0 * math.log2(analysis.freq / 440.0)
+            midi_r = int(round(midi_f))
+            if 38 <= midi_r <= 82:
+                if midi_r <= 44:
+                    s_idx = 0      # 6ª E (E2..G#2)
+                elif midi_r <= 49:
+                    s_idx = 1      # 5ª A (A2..C#3)
+                elif midi_r <= 54:
+                    s_idx = 2      # 4ª D (D3..F#3)
+                elif midi_r <= 58:
+                    s_idx = 3      # 3ª G (G3..A#3)
+                elif midi_r <= 63:
+                    s_idx = 4      # 2ª B (B3..D#4)
+                else:
+                    s_idx = 5      # 1ª e (E4+)
+                self.trigger_lane_lift(s_idx, strength=0.90)
+
     def get_next_pending_event(self) -> Optional[ActiveEvent]:
         for ae in self.events:
             if ae.state == "pending":
@@ -212,7 +293,7 @@ class GameSession:
             return False
 
         dt_sec = (self.current_beat - target.event.beat) * self.seconds_per_beat
-        if not self.wait_mode and dt_sec < -0.35:
+        if not self.wait_mode and dt_sec < -0.50:
             return False
 
         if hit_any:
@@ -289,6 +370,8 @@ class GameSession:
 
         # Verifica Wait Mode (pausa a pista se a nota atual chegou na linha)
         target = self.get_next_pending_event()
+        # Sobe a base 3D correspondente em tempo real sempre que o aluno toca uma corda no violão
+        self._update_live_lane_lift(analysis, target)
         self.waiting_for_hit = False
         if self.wait_mode and target is not None and self.current_beat >= target.event.beat:
             self.current_beat = target.event.beat
@@ -366,11 +449,11 @@ class GameSession:
             and analysis.is_active
         ):
             dt_sec = (effective_beat - target.event.beat) * self.seconds_per_beat
-            in_window = self.waiting_for_hit or (-0.35 <= dt_sec <= 0.65)
+            in_window = self.waiting_for_hit or (-0.50 <= dt_sec <= 0.85)
             if in_window and self._matches_target(target.event, analysis, is_new_dsp_frame):
                 self._register_hit(target, 0.0 if self.waiting_for_hit else abs(dt_sec))
                 feedback["hit"] = True
-            elif not self.wait_mode and dt_sec > 0.18:
+            elif not self.wait_mode and dt_sec > 0.25:
                 # Recuperação inteligente: se o jogador pulou a nota atrasada e acertou a próxima no tempo,
                 # aceita a próxima nota sem travar o fluxo!
                 upcoming = self.get_upcoming_events(count=2)
@@ -378,7 +461,7 @@ class GameSession:
                     nxt = upcoming[1]
                     if self._signature(nxt.event) != self._signature(target.event):
                         dt2_sec = (effective_beat - nxt.event.beat) * self.seconds_per_beat
-                        if -0.25 <= dt2_sec <= 0.45 and self._matches_target(nxt.event, analysis, is_new_dsp_frame):
+                        if -0.38 <= dt2_sec <= 0.55 and self._matches_target(nxt.event, analysis, is_new_dsp_frame):
                             self._mark_miss(target)
                             feedback["miss"] = True
                             self._register_hit(nxt, abs(dt2_sec))
@@ -390,7 +473,7 @@ class GameSession:
                 if ae.state != "pending":
                     continue
                 dt_sec = (effective_beat - ae.event.beat) * self.seconds_per_beat
-                if dt_sec > 0.68:
+                if dt_sec > 0.90:
                     self._mark_miss(ae)
                     feedback["miss"] = True
 
@@ -516,7 +599,7 @@ class GameSession:
             # Trava Anti-Voz: uma corda de violão mantém a frequência fixa entre frames,
             # enquanto a voz humana desliza/oscila continuamente na fala!
             max_step = 13.5 if is_bass_note else 12.0
-            req_frames = 3 if (is_bass_note and analysis.tonality >= 0.72) else 4
+            req_frames = 3 if (is_bass_note and analysis.tonality >= 0.80) else 4
             max_spread = 17.0 if is_bass_note else 15.0
             if is_new_dsp_frame:
                 if self._note_stable_midi == ev.target_midi and self._note_cents_history:
@@ -603,13 +686,13 @@ class GameSession:
         self.combo += 1
         self.max_combo = max(self.max_combo, self.combo)
 
-        if self.wait_mode or abs_dt_sec <= 0.18:
+        if self.wait_mode or abs_dt_sec <= 0.24:
             ae.judgment = "PERFEITO!" if not self.wait_mode else "ACERTOU!"
             self.perfect_count += 1
             self.score += 100 * self.multiplier
             self.rock_meter = min(1.0, self.rock_meter + 0.055)
             color = COLOR_SUCCESS
-        elif abs_dt_sec <= 0.38:
+        elif abs_dt_sec <= 0.48:
             ae.judgment = "ÓTIMO!"
             self.good_count += 1
             self.score += 75 * self.multiplier
@@ -628,8 +711,10 @@ class GameSession:
 
         if ae.event.kind == "note":
             self.lane_flash[ae.event.string_idx] = 1.0
+            self.trigger_lane_lift(ae.event.string_idx, strength=1.0)
         else:
             self.chord_flash = 1.0
+            self.trigger_chord_lift(ae.event.chord_id, strength=1.0)
             for i in range(6):
                 self.lane_flash[i] = 0.85
 
@@ -664,6 +749,7 @@ class GameSession:
     def _update_effects(self, dt: float) -> None:
         for i in range(6):
             self.lane_flash[i] = max(0.0, self.lane_flash[i] - dt * 3.6)
+            self.lane_lift[i] = max(0.0, self.lane_lift[i] - dt * 4.2)
         self.chord_flash = max(0.0, self.chord_flash - dt * 2.8)
         self.beat_pulse = max(0.0, self.beat_pulse - dt * 4.5)
         self.pluck_indicator = max(0.0, self.pluck_indicator - dt * 3.8)

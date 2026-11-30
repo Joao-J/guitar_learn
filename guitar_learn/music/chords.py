@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Dict, List, Optional, Tuple
 import numpy as np
+from pychord import Chord as PyChord
 
 from guitar_learn.config import STRING_OPEN_MIDI
 
@@ -34,6 +35,15 @@ class ChordDef:
     @property
     def bass_pitch_class(self) -> int:
         return self.midi_notes[0] % 12
+
+    def to_pychord(self) -> PyChord:
+        """Retorna o objeto `pychord.Chord` correspondente a este acorde."""
+        return PyChord(self.id)
+
+    @property
+    def theoretical_notes(self) -> List[str]:
+        """Notas teóricas do acorde segundo a biblioteca `pychord` (ex: ['E', 'G', 'B'])."""
+        return list(self.to_pychord().components())
 
     def build_chroma_template(self) -> np.ndarray:
         """Cria um vetor de 12 posições (C..B) representando o perfil espectral do acorde no violão.

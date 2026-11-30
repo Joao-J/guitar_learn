@@ -135,14 +135,22 @@ class ChordsLabScreen:
         )
 
         if matched:
-            draw_text(surf, f"ACORDE {chord.id} RECONHECIDO!", (det_box.centerx, det_box.top + 32), size=26, color=COLOR_SUCCESS, bold=True, align="center", style="arcade")
-            draw_text(surf, f"Similaridade: {int(target_score * 100)}% — Excelente!", (det_box.centerx, det_box.top + 72), size=15, color=COLOR_TEXT, align="center")
-        elif analysis.is_active and analysis.best_chord:
+            draw_text(surf, f"ACORDE {chord.id} RECONHECIDO!", (det_box.centerx, det_box.top + 26), size=26, color=COLOR_SUCCESS, bold=True, align="center", style="arcade")
+            extra_py = f" • pychord: {analysis.pychord_best}" if analysis.pychord_best else ""
+            draw_text(surf, f"Similaridade: {int(target_score * 100)}%{extra_py} — Excelente!", (det_box.centerx, det_box.top + 66), size=15, color=COLOR_TEXT, align="center")
+            if analysis.detected_notes:
+                draw_text(surf, f"Notas ouvidas: {', '.join(analysis.detected_notes)}", (det_box.centerx, det_box.top + 88), size=12, color=COLOR_TEXT_DIM, align="center")
+        elif analysis.is_active and (analysis.pychord_best or analysis.best_chord):
+            heard_lbl = analysis.pychord_best or analysis.best_chord
+            if analysis.pychord_best and analysis.best_chord and analysis.pychord_best != analysis.best_chord:
+                heard_txt = f"Ouvindo: {analysis.pychord_best} (base {analysis.best_chord} {int(analysis.best_chord_score * 100)}%)"
+            else:
+                heard_txt = f"Ouvindo: {heard_lbl} ({int(analysis.best_chord_score * 100)}%)"
             draw_text(
                 surf,
-                f"Ouvindo: {analysis.best_chord} ({int(analysis.best_chord_score * 100)}%)",
-                (det_box.centerx, det_box.top + 32),
-                size=22,
+                heard_txt,
+                (det_box.centerx, det_box.top + 26),
+                size=21,
                 color=COLOR_ACCENT,
                 bold=True,
                 align="center",
@@ -150,14 +158,23 @@ class ChordsLabScreen:
             draw_text(
                 surf,
                 f"Precisão em {chord.id}: {int(target_score * 100)}% (meta: {int(self.app.settings.chord_threshold * 100)}%)",
-                (det_box.centerx, det_box.top + 72),
+                (det_box.centerx, det_box.top + 62),
                 size=14,
                 color=COLOR_TEXT_DIM,
                 align="center",
             )
+            if analysis.detected_notes:
+                draw_text(
+                    surf,
+                    f"Notas ouvidas: {', '.join(analysis.detected_notes)}",
+                    (det_box.centerx, det_box.top + 86),
+                    size=12,
+                    color=COLOR_TEXT_DIM,
+                    align="center",
+                )
         else:
             draw_text(surf, f"Toque {chord.id} no seu violão!", (det_box.centerx, det_box.top + 36), size=22, color=COLOR_TEXT_DIM, bold=True, align="center")
-            draw_text(surf, "O reconhecimento funciona em tempo real pelo microfone.", (det_box.centerx, det_box.top + 72), size=14, color=COLOR_TEXT_DIM, align="center")
+            draw_text(surf, "O reconhecimento funciona em tempo real pelo microfone (pychord).", (det_box.centerx, det_box.top + 72), size=14, color=COLOR_TEXT_DIM, align="center")
 
         # Gráfico de barras do Chromagrama (12 notas C..B)
         ch_top = ry + 236

@@ -11,17 +11,18 @@
   "backing_drums_enabled": true,
   "guide_audio_enabled": false,
   "keyboard_sim_mode": false,
-  "speed_multiplier": 0.75,
+  "speed_multiplier": 1.0,
   "audio_latency_ms": 140.0,
   "calibrated_string_hz": [
-    81.79,
-    109.11,
+    83.15,
+    110.45,
     144.8,
-    192.9,
+    196.63,
     0.0,
     326.24
   ],
   "skin_id": "skin_do_teste",
   "ui_sfx_enabled": true,
-  "menu_music_enabled": true
+  "menu_music_enabled": true,
+  "highway_sway_enabled": true
 }

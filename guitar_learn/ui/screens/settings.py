@@ -156,6 +156,8 @@ class SettingsScreen:
         elif name == "toggle_menu_bgm":
             s.menu_music_enabled = not s.menu_music_enabled
             self.app.sync_bgm()
+        elif name == "toggle_sway":
+            s.highway_sway_enabled = not s.highway_sway_enabled
         s.save()
         self.app.play_ui_sfx("click")
 
@@ -341,6 +343,7 @@ class SettingsScreen:
 
         toggles = [
             ("Somente Toques (Ignora Voz/Ruído Contínuo)", s.pluck_only_mode, "toggle_pluck", COLOR_SUCCESS),
+            ("Balanço 3D das Notas no Ritmo [V]", s.highway_sway_enabled, "toggle_sway", COLOR_ACCENT),
             ("Bateria de Fundo (Ritmo Arcade)", s.backing_drums_enabled, "toggle_drums", COLOR_ACCENT_2),
             ("Música Ambiente na Tela Inicial", s.menu_music_enabled, "toggle_menu_bgm", COLOR_ACCENT),
             ("Efeitos Sonoros nos Botões e Menus", s.ui_sfx_enabled, "toggle_ui_sfx", COLOR_ACCENT),
@@ -350,10 +353,10 @@ class SettingsScreen:
         ]
         for label, enabled, key, col in toggles:
             draw_text(surf, label, (rx, cy + 4), size=13, color=COLOR_TEXT)
-            rt = pygame.Rect(right_p.right - 108, cy, 86, 26)
+            rt = pygame.Rect(right_p.right - 108, cy, 86, 25)
             draw_arcade_button(surf, rt, "ON" if enabled else "OFF", mouse, accent=col, filled=enabled, font_size=12, cut=5)
             self._btn_rects[key] = rt
-            cy += 31
+            cy += 28
 
         if self.show_string_cal:
             self._draw_string_cal_overlay(surf, w, h, mouse, analysis)

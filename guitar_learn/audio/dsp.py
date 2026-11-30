@@ -16,6 +16,10 @@ from typing import Dict, List, Optional, Sequence, Tuple
 import numpy as np
 
 from guitar_learn.config import MAX_GUITAR_HZ, MIN_GUITAR_HZ, SAMPLE_RATE, STRING_OPEN_MIDI
+from guitar_learn.music.chord_identifier import (
+    ChordIdentificationResult,
+    identify_chords_with_pychord,
+)
 from guitar_learn.music.chords import CHORDS, CHORD_TEMPLATES
 from guitar_learn.music.theory import freq_to_note_info, midi_to_freq
 
@@ -47,11 +51,15 @@ class AudioAnalysis:
     # Pente Harmônico exato para cada uma das 6 cordas soltas calibradas (6ª E -> 1ª e)
     open_string_scores: List[float] = field(default_factory=lambda: [0.0] * 6)
     open_string_neighbor_max: List[float] = field(default_factory=lambda: [0.0] * 6)
-    # Polifônico (Chromagrama)
+    # Polifônico (Chromagrama + pychord)
     chroma: np.ndarray = field(default_factory=lambda: np.zeros(12, dtype=np.float64))
     best_chord: Optional[str] = None
     best_chord_score: float = 0.0
     chord_scores: Dict[str, float] = field(default_factory=dict)
+    pychord_best: Optional[str] = None
+    pychord_chords: List[str] = field(default_factory=list)
+    detected_notes: List[str] = field(default_factory=list)
+    bass_note: str = ""
 
 
 class GuitarDSP:
@@ -477,35 +485,28 @@ class GuitarDSP:
         _, mags, _, _, _ = self._compute_spectrum_features(samples)
         return self.compute_chroma_from_mags(mags)
 
-    def match_chords(self, chroma: np.ndarray) -> Tuple[Optional[str], float, Dict[str, float]]:
-        """Compara o chromagrama contra todos os acordes da biblioteca."""
-        if float(np.linalg.norm(chroma)) < 1e-6:
-            return None, 0.0, {}
+    def identify_chords(
+        self,
+        chroma: np.ndarray,
+        note_scores: Optional[Dict[int, float]] = None,
+    ) -> ChordIdentificationResult:
+        """Identifica o acorde com alta precisão combinando Chromagrama, Pente Harmônico e `pychord`."""
+        return identify_chords_with_pychord(
+            chroma=chroma,
+            chord_defs=CHORDS,
+            chord_templates=CHORD_TEMPLATES,
+            chord_out_masks=self._chord_out_mask,
+            note_scores=note_scores,
+        )
 
-        total_energy = float(np.sum(chroma)) + 1e-9
-        scores: Dict[str, float] = {}
-        best_id: Optional[str] = None
-        best_score = -1.0
-
-        for cid, template in CHORD_TEMPLATES.items():
-            cos_sim = float(np.dot(chroma, template))
-            cdef = CHORDS[cid]
-            pcs = cdef.pitch_classes
-            pc_vals = chroma[pcs]
-            # Cobertura exige que TODAS as notas do acorde estejam presentes (bloqueia voz monofônica!)
-            mean_cov = float(np.mean(np.minimum(pc_vals / 0.22, 1.0)))
-            min_pc = float(np.min(pc_vals))
-            min_cov = float(np.clip(min_pc / 0.16, 0.0, 1.0))
-            coverage = 0.55 * mean_cov + 0.45 * min_cov
-            out_ratio = float(np.sum(chroma * self._chord_out_mask[cid])) / total_energy
-            score = cos_sim * 0.62 + coverage * 0.38 - out_ratio * 0.28
-            score = float(np.clip(score, 0.0, 1.0))
-            scores[cid] = score
-            if score > best_score:
-                best_score = score
-                best_id = cid
-
-        return best_id, max(0.0, best_score), scores
+    def match_chords(
+        self,
+        chroma: np.ndarray,
+        note_scores: Optional[Dict[int, float]] = None,
+    ) -> Tuple[Optional[str], float, Dict[str, float]]:
+        """Compara o chromagrama (+ pente harmônico e `pychord`) contra os acordes da biblioteca."""
+        ident = self.identify_chords(chroma, note_scores=note_scores)
+        return ident.best_chord, ident.best_chord_score, ident.chord_scores
 
     def analyze(
         self,
@@ -671,9 +672,13 @@ class GuitarDSP:
             result.chroma_stability = 0.0
         self._prev_chroma = chroma
 
-        best_chord, best_score, scores = self.match_chords(chroma)
+        ident = self.identify_chords(chroma, note_scores=result.note_scores)
         result.chroma = chroma
-        result.best_chord = best_chord
-        result.best_chord_score = best_score
-        result.chord_scores = scores
+        result.best_chord = ident.best_chord
+        result.best_chord_score = ident.best_chord_score
+        result.chord_scores = ident.chord_scores
+        result.pychord_best = ident.pychord_best
+        result.pychord_chords = ident.pychord_chords
+        result.detected_notes = ident.detected_notes
+        result.bass_note = ident.bass_note
         return result
